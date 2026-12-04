@@ -3,8 +3,10 @@
 When the user types **"scan now"**, run the scanner and relay its report. Nothing else is needed.
 
 ```bash
-python3 trend_pullback/scan.py
+python3 trend_pullback/scan.py --exchange okx --chart trend_pullback/charts/latest.svg
 ```
+
+The default data source is OKX USDT-margined perpetuals (`www.okx.com` public API), because Binance returns HTTP 451 here. Label every price with its exchange. Show the chart of the strongest idea, rendered to PNG.
 
 - Reuse `trend_pullback/scan.py` as is. Do not rewrite it per scan. Change it only to fix a proven bug, and only if the user agrees.
 - Do not read, import or modify any other trading project, skill, journal, watchlist or saved scan. Fresh public candles only.
@@ -47,12 +49,17 @@ python3 trend_pullback/scan.py
 
 ## Report format
 ```
-SYMBOL | LONG/SHORT | PAPER ENTRY NOW / WATCH / CONFIRMED — QUOTE UNVERIFIED / MISSED
-1H trend: __ | 15m breakout level: __
-5m: "Wait for a close above/below __" OR "Closed above/below __ at __ UK."
-Entry: __ | Worst fill: __ | SL: __ | TP: __ | Net R:R: __
-Cancel if: __ | Expires: __ UK
+SYMBOL | EXCHANGE | LONG/SHORT | STATUS
+1H trend:
+15m breakout price:
+5m confirmation: "Wait for a 5m candle to close above/below [price]" or "5m closed at [price] at [UK time]."
+Entry range:
+Stop loss:
+Take profit:
+Net reward-to-risk:
+Cancel if:
 ```
+A WATCH also gets a one-sentence next condition. Unknown prices read "pending". OKX 24h quote volume = volCcy24h × last price.
 
 ## Environment note
 From Anthropic's cloud containers, Binance currently returns HTTP 451 (restricted location). Binance's terms forbid getting around that. Run scans from a session on the user's own computer, where Binance is reachable, or from a permitted exact-contract provider.

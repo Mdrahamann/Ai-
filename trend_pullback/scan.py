@@ -9,6 +9,11 @@ from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 BASE = "https://fapi.binance.com"
+OKX = "https://www.okx.com"
+EX = "binance"          # set by --exchange; "okx" uses OKX public USDT-margined perpetual (SWAP) data
+EX_LABEL = {"binance": "Binance", "okx": "OKX"}
+OKX_BAR = {"1h": "1H", "15m": "15m", "5m": "5m"}
+BAR_MS = {"1h": 3600_000, "15m": 900_000, "5m": 300_000}
 UK = ZoneInfo("Europe/London")
 FEE = 0.0005        # taker fee per side (entry and exit), fraction of notional
 SLIP = 0.0002       # slippage on each market fill (entry, stop exit)
@@ -42,13 +47,49 @@ def get(path, **params):
     return data
 
 
+def okx_get(path, **params):
+    q = "&".join(f"{k}={v}" for k, v in params.items())
+    url = f"{OKX}{path}" + (f"?{q}" if q else "")
+    for attempt in range(4):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "trend-pullback-scanner/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as r:
+                data = json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            if e.code == 429 and attempt < 3:
+                time.sleep(1 + attempt); continue
+            raise DataError(f"OKX HTTP {e.code} from {path}")
+        except Exception as e:
+            raise DataError(f"OKX {path}: {e}")
+        if data.get("code") == "50011" and attempt < 3:      # rate limit
+            time.sleep(1 + attempt); continue
+        if data.get("code") != "0":
+            raise DataError(f"OKX {path}: code {data.get('code')} {data.get('msg', '')[:120]}")
+        return data["data"]
+    raise DataError(f"OKX {path}: rate limited")
+
+
+def quote(sym):
+    """(bid, ask, timestamp_ms) for the exact contract."""
+    if EX == "okx":
+        q = okx_get("/api/v5/market/ticker", instId=sym)[0]
+        return float(q["bidPx"]), float(q["askPx"]), int(q["ts"])
+    q = get("/fapi/v1/ticker/bookTicker", symbol=sym)
+    return float(q["bidPrice"]), float(q["askPrice"]), int(q["time"])
+
+
 def uk(ms):
     return datetime.fromtimestamp(ms / 1000, timezone.utc).astimezone(UK).strftime("%H:%M")
 
 
 def klines(sym, interval, limit, now_ms):
-    raw = get("/fapi/v1/klines", symbol=sym, interval=interval, limit=limit)
-    c = [dict(o=int(k[0]), h=float(k[2]), l=float(k[3]), c=float(k[4]), t=int(k[6]) + 1) for k in raw]
+    if EX == "okx":
+        raw = okx_get("/api/v5/market/candles", instId=sym, bar=OKX_BAR[interval], limit=min(limit, 300))
+        c = [dict(o=int(k[0]), op=float(k[1]), h=float(k[2]), l=float(k[3]), c=float(k[4]), t=int(k[0]) + BAR_MS[interval])
+             for k in reversed(raw) if k[8] == "1"]          # confirm == 1: candle closed
+    else:
+        raw = get("/fapi/v1/klines", symbol=sym, interval=interval, limit=limit)
+        c = [dict(o=int(k[0]), op=float(k[1]), h=float(k[2]), l=float(k[3]), c=float(k[4]), t=int(k[6]) + 1) for k in raw]
     c = [k for k in c if k["t"] <= now_ms]          # completed candles only (t = close time)
     if len(c) < 30:
         raise DataError(f"{sym} {interval}: only {len(c)} completed candles")
@@ -57,7 +98,7 @@ def klines(sym, interval, limit, now_ms):
 
 def flip(cs):
     """Mirror candles so short logic can reuse long logic (prices negated)."""
-    return [dict(o=k["o"], t=k["t"], h=-k["l"], l=-k["h"], c=-k["c"]) for k in cs]
+    return [dict(o=k["o"], op=-k["op"], t=k["t"], h=-k["l"], l=-k["h"], c=-k["c"]) for k in cs]
 
 
 def swing_highs(cs):
@@ -183,7 +224,7 @@ def scan_symbol(sym, tick, now, offset):
         sgn = 1 if side == "LONG" else -1
         H, M15, M5 = (h1, m15, m5) if sgn == 1 else (flip(h1), flip(m15), flip(m5))
         st = evaluate(H, M15, M5, now)
-        st.update(sym=sym, side=side, tick=tick)
+        st.update(sym=sym, side=side, tick=tick, m5=m5[-72:])
         if st["stage"] in ("retest", "trigger_formed", "breakout", "confirmed"):
             ref = st.get("trigger", st["level"])
             tp = targets(H, M15, M5, st["conf_close"] if st["stage"] == "confirmed" else ref)
@@ -216,10 +257,9 @@ def finish_confirmed(st, now, offset):
     side, tick, sl, tp = st["side"], st["tick"], st["sl"], st["tp"]
     st["worst"] = worst_fill(side, sl, tp, tick)
     try:
-        q = get("/fapi/v1/ticker/bookTicker", symbol=st["sym"])
-        qt = int(q["time"])
+        bid, ask, qt = quote(st["sym"])
         age = (time.time() * 1000 + offset) - qt
-        px = float(q["askPrice"] if side == "LONG" else q["bidPrice"])
+        px = ask if side == "LONG" else bid
         if age > QUOTE_MAX_AGE_MS:
             raise DataError("quote stale")
     except (DataError, KeyError, ValueError):
@@ -253,26 +293,64 @@ def fmt(x, tick):
 def render(st):
     t, side = st["tick"], st["side"]
     up = side == "LONG"
+    ex = EX_LABEL[EX]
     status = st.get("status", "WATCH")
-    tr = st.get("trend")
-    trend = (f"{'Higher' if up else 'Lower'} highs & lows" if tr else "aligned")
-    lines = [f"{st['sym']} | {side} | {status}",
-             f"1H trend: {trend} | 15m breakout level: {fmt(st['level'], t)}"]
     word = "above" if up else "below"
+    P = lambda x: (f"{fmt(x, t)} ({ex})" if x is not None else "pending")
+    L = [f"{st['sym']} | {ex} | {side} | {status}",
+         "1H trend: higher highs and higher lows" if up else "1H trend: lower highs and lower lows",
+         f"15m breakout price: {P(st['level'])}"]
     if st["stage"] == "confirmed":
-        lines.append(f"5m: Closed {word} {fmt(st['trigger'], t)} at {uk(st['conf_t'])} UK.")
-        lines.append(f"Entry: {fmt(st['entry'], t)} | Worst fill: {fmt(st['worst'], t)} | SL: {fmt(st['sl'], t)} | "
-                     f"TP: {fmt(st['tp'], t)} | Net R:R: {st['rr']:.2f}")
+        L.append(f"5m confirmation: 5m closed at {P(st['conf_close'])} at {uk(st['conf_t'])} UK "
+                 f"({word} trigger {fmt(st['trigger'], t)}).")
+        rng = f"{'≤' if up else '≥'} {fmt(st['worst'], t)} ({ex}) and {'above' if up else 'below'} the stop"
+        L += [f"Entry range: {rng}; quote used {fmt(st['entry'], t)}",
+              f"Stop loss: {P(st['sl'])}", f"Take profit: {P(st['tp'])}", f"Net reward-to-risk: {st['rr']:.2f}"]
     else:
-        if "trigger" in st:
-            lines.append(f"5m: Wait for a 5m close {word} {fmt(st['trigger'], t)}.")
-        elif "retest_t" in st:
-            lines.append("5m: 5m trigger not formed yet.")
+        trig = st.get("trigger")
+        L.append(f"5m confirmation: Wait for a 5m candle to close {word} {P(trig)}." if trig is not None
+                 else "5m confirmation: pending (5m trigger not formed yet).")
+        L += ["Entry range: pending", "Stop loss: pending", f"Take profit: {P(st.get('tp'))}",
+              "Net reward-to-risk: pending"]
+        if "retest_t" not in st:
+            nxt = f"Next: price must pull back to {fmt(st['level'], t)} on 5m, then form a 5m {'lower high' if up else 'higher low'}."
+        elif trig is None:
+            nxt = f"Next: a confirmed 5m {'lower high' if up else 'higher low'} must form; trigger pending."
         else:
-            lines.append("5m: First pullback to the level not yet seen; 5m trigger not formed yet.")
-        lines.append(f"Entry: pending | Worst fill: pending | SL: pending | TP: {fmt(st.get('tp'), t)} | Net R:R: pending")
-    lines.append(f"Cancel if: 15m closes {'below' if up else 'above'} {fmt(st['level'], t)} | Expires: {uk(st['expiry'])} UK")
-    return "\n".join(lines)
+            nxt = f"Next: a 5m close {word} {fmt(trig, t)} before expiry."
+        L.append(nxt)
+    L.append(f"Cancel if: a 15m candle closes {'below' if up else 'above'} {fmt(st['level'], t)} ({ex}), "
+             f"or no entry by {uk(st['expiry'])} UK.")
+    return "\n".join(L)
+
+
+def chart_svg(st, path):
+    """Labelled 5m candlestick chart (last 72 closed candles) for one idea."""
+    cs, t, ex = st["m5"], st["tick"], EX_LABEL[EX]
+    lines = [("15m breakout", st.get("level"), "#2f6fde"), ("5m trigger", st.get("trigger"), "#b26b00"),
+             ("Stop loss", st.get("sl"), "#c62828"), ("Take profit", st.get("tp"), "#2e7d32")]
+    lines = [x for x in lines if x[1] is not None]
+    hi = max([k["h"] for k in cs] + [v for _, v, _ in lines]); lo = min([k["l"] for k in cs] + [v for _, v, _ in lines])
+    pad = (hi - lo) * 0.05 or 1; hi += pad; lo -= pad
+    W, H, L, R, T, B = 1000, 560, 20, 190, 50, 40
+    y = lambda v: T + (hi - v) / (hi - lo) * (H - T - B)
+    cw = (W - L - R) / len(cs)
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{W}" height="{H}" font-family="Helvetica,Arial" font-size="13">',
+         f'<rect width="{W}" height="{H}" fill="#ffffff"/>',
+         f'<text x="{L}" y="28" font-size="17" font-weight="bold">{st["sym"]} · {ex} · 5m · {st["side"]} · '
+         f'{st.get("status", "WATCH")}</text>']
+    for i, k in enumerate(cs):
+        x = L + i * cw + cw / 2; col = "#26a69a" if k["c"] >= k["op"] else "#ef5350"
+        o.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="{y(k["h"]):.1f}" y2="{y(k["l"]):.1f}" stroke="{col}"/>')
+        top, bot = y(max(k["c"], k["op"])), y(min(k["c"], k["op"]))
+        o.append(f'<rect x="{x - cw * 0.35:.1f}" y="{top:.1f}" width="{cw * 0.7:.1f}" height="{max(bot - top, 1):.1f}" fill="{col}"/>')
+        if i % 12 == 0:
+            o.append(f'<text x="{x:.1f}" y="{H - 15}" text-anchor="middle" fill="#555">{uk(k["o"])}</text>')
+    for name, v, col in lines:
+        o.append(f'<line x1="{L}" x2="{W - R}" y1="{y(v):.1f}" y2="{y(v):.1f}" stroke="{col}" stroke-dasharray="6,4" stroke-width="1.5"/>')
+        o.append(f'<text x="{W - R + 6}" y="{y(v) + 4:.1f}" fill="{col}">{name} {fmt(v, t)}</text>')
+    o.append(f'<text x="{L}" y="{H - 2}" fill="#777" font-size="11">Times UK · closed candles only · prices {ex}</text></svg>')
+    open(path, "w").write("\n".join(o))
 
 
 RANK = {"PAPER ENTRY NOW": 0, "CONFIRMED — QUOTE UNVERIFIED": 1, "MISSED": 2}
@@ -283,12 +361,29 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--top", type=int, default=50)
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--exchange", choices=["binance", "okx"], default="binance")
+    ap.add_argument("--chart", help="write a labelled SVG chart of the strongest idea to this path")
     a = ap.parse_args()
+    global EX
+    EX = a.exchange
     now_uk = datetime.now(UK).strftime("%a %d %b %Y %H:%M UK")
     print(f"UK time: {now_uk}")
-    print("Candle source: Binance USDT-M Futures public API (fapi.binance.com), completed candles")
+    if EX == "okx":
+        print("Exchange / candle source: OKX USDT-margined perpetuals, official public API (www.okx.com), closed candles")
+    else:
+        print("Candle source: Binance USDT-M Futures public API (fapi.binance.com), completed candles")
     # one data-source check before fetching charts
     try:
+      if EX == "okx":
+        server = int(okx_get("/api/v5/public/time")[0]["ts"])
+        offset = server - time.time() * 1000
+        ins = okx_get("/api/v5/public/instruments", instType="SWAP")
+        ticks = {x["instId"]: float(x["tickSz"]) for x in ins
+                 if x.get("settleCcy") == "USDT" and x.get("ctType") == "linear" and x.get("state") == "live"}
+        # 24h quote volume in USDT = 24h base volume (volCcy24h) x last price
+        t24 = [{"symbol": x["instId"], "quoteVolume": float(x["volCcy24h"]) * float(x["last"] or 0)}
+               for x in okx_get("/api/v5/market/tickers", instType="SWAP")]
+      else:
         get("/fapi/v1/ping")
         server = get("/fapi/v1/time")["serverTime"]
         offset = server - time.time() * 1000
@@ -333,6 +428,9 @@ def main():
     if ideas:
         print()
         print("\n\n".join(render(r) for r in ideas[:2]))
+        if a.chart:
+            chart_svg(ideas[0], a.chart)
+            print(f"\nChart: {a.chart}")
         return 0
     # nothing qualifies: one sentence with actual counts
     def n(stages):
