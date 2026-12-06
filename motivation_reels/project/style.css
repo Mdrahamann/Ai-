@@ -1,0 +1,5 @@
+@font-face { font-family: "Anton"; src: url("fonts/Anton-Regular.ttf"); }
+@font-face { font-family: "Inter"; src: url("fonts/Inter-Variable.ttf"); font-weight: 100 900; }
+html, body { margin: 0; padding: 0; background: #090B0E; }
+#stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; background: #090B0E; }
+#art { position: absolute; left: 0; top: 0; }

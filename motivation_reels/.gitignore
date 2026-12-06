@@ -1,0 +1,3 @@
+build/out/
+*.zip
+output/*_audio.wav
