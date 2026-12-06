@@ -1,0 +1,14 @@
+@font-face { font-family: "Anton"; src: url("fonts/Anton-Regular.ttf"); }
+@font-face { font-family: "Inter"; src: url("fonts/Inter-Variable.ttf"); font-weight: 100 900; }
+:root { --bg: #0B0D10; --ink: #F2EFE8; --coral: #F04438; --teal: #39C6AD; --mute: #8D897F; }
+html, body { margin: 0; padding: 0; background: var(--bg); }
+#stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; background: var(--bg); }
+#art { position: absolute; left: 0; top: 0; }
+/* caption zone: inside the safe area (100 px left, 180 px right, 320 px bottom) */
+#caption { position: absolute; left: 100px; top: 1372px; width: 800px; height: 150px; display: flex; align-items: center; justify-content: center; }
+#captionText { width: 800px; text-align: center; font-family: "Inter", sans-serif; font-weight: 700; font-size: 54px; line-height: 64px; color: var(--ink);
+               letter-spacing: -0.2px; opacity: 0; text-wrap: balance; }
+#captionText .nb { white-space: nowrap; }
+#captionText .c { color: var(--coral); font-weight: 800; }
+#captionText .t { color: var(--teal); font-weight: 800; }
+#captionText .b { font-weight: 800; }
