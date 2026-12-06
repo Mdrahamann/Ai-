@@ -1,0 +1,4 @@
+build/out/
+build/frames/
+output/audio_mix.wav
+*.zip
