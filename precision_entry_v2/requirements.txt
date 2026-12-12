@@ -1,0 +1,2 @@
+# Optional: enables WebSocket quotes + genuine trade-side (taker) volume. Without it the bot falls back to REST polling.
+websockets>=12

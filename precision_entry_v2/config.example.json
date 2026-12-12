@@ -1,0 +1,54 @@
+{
+  "exchange": "OKX",
+  "universe_top_volume": 50,
+  "gainers_losers_each": 5,
+  "gainers_losers_min_volume_rank": 150,
+  "exclude_bases": [
+    "XAU",
+    "XAG",
+    "PAXG",
+    "XAUT",
+    "TSLA",
+    "NVDA",
+    "AAPL",
+    "MSTR",
+    "COIN",
+    "SPY",
+    "QQQ"
+  ],
+  "models_enabled": [
+    "A",
+    "B",
+    "C"
+  ],
+  "entry_method": {
+    "A": "A",
+    "B": "A",
+    "C": "A"
+  },
+  "stop_kind": {
+    "A": "va",
+    "B": "va",
+    "C": "va"
+  },
+  "min_net_rr": 2.0,
+  "quote_max_age_s": 15,
+  "paper_entry_window_s": 300,
+  "risk_per_trade_pct": 0.25,
+  "session_max_losses": 3,
+  "session_max_drawdown_pct": 1.0,
+  "watch_alerts": true,
+  "news_blackouts_uk": [
+    {
+      "start": "2026-12-16 18:45",
+      "end": "2026-12-16 20:00",
+      "label": "example: FOMC (edit me)"
+    }
+  ],
+  "websocket": true,
+  "db_path": "data/bot.sqlite",
+  "log_path": "logs/bot.log",
+  "scan_offset_s": 8,
+  "min_stop_atr15": 0.0,
+  "backtest_note": "12-month OKX backtest after costs: net negative for all models (unproven) \u2014 paper test only"
+}
