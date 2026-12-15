@@ -1,0 +1,4 @@
+@font-face { font-family: "CaveatBrush"; src: url("fonts/CaveatBrush-Regular.ttf"); }
+html, body { margin: 0; padding: 0; background: #24313f; }
+#stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; background: #24313f; }
+#art { position: absolute; left: 0; top: 0; }
