@@ -1,4 +1,24 @@
-# The First Seat. — 23 s vertical Facebook Reel
+# The First Seat. — v2 (24 s, current) and v1 (23 s, kept)
+
+## v2 — `output/the_first_seat_v2.mp4` (1080×1920, 30 fps, 24.000 s / 720 frames, H.264 High + AAC-LC 48 kHz, about −16 LUFS)
+One locked wide shot **from the stage**: the performer in the foreground (seen from behind), the house facing camera. The supporter in the mustard coat is always in the front-row seat just right of the aisle (row 0, right block, seat 0, with a brass aisle plate). Their screen position never changes.
+
+| Time | Picture | Sound |
+|---|---|---|
+| 0–3 s | Empty theatre, one person in mustard by the front-row aisle, clapping from 0.66 s. “MY FIRST SHOW.” | Only one pair of hands, ringing in a bare, reverberant room; two quiet piano notes |
+| 3 s / 5 s | Two hard cuts to other nights in the same framing (6, then 9 people); the supporter is in the same seat, clapping | Their claps, plus a few others |
+| 7 s | Match cut to the same shot with every row full (44 people with varied hair, clothes and skin; everyone clapping out of step) | Applause swells (drier: a full room); a warm piano lift |
+| 12–19 s | Two grounded steps forward and the start of a bow, then a pivot toward the aisle seat. Head down toward the supporter (eye contact), hand over the heart, a deliberate bow to them. The supporter stops clapping, looks up, and puts a hand over their heart. Neighbours turn toward them. Performer, supporter and several full rows stay in frame | Applause softens; a hush and one note at the eye contact; a warm chord on the bow |
+| 19–24 s | The same wide shot holds. “YOU SHOWED UP WHEN NOBODY ELSE DID. / I REMEMBER.” for 4.8 s | The piano resolves and rings out |
+
+Every clap's sound is placed on the exact frame that pair of hands meets (`build/export_claps.js` → `out/claps.json`). The checked error is under 3 ms.
+v2 files: `project/reel2.html`, `project/reel2.js`, `build/audio2.py`, `build/export_claps.js`, `build/make2.sh` (rebuild: `cd build && ./make2.sh`).
+
+Notes on v2: the music is written in B♭ and transposed to E♭ (in `felt()`), the key with the least overlap with earlier reels' audio. The first text line is long, so it is auto-sized to the frame width (about 50 px), and “I REMEMBER.” is set larger. The audience are simple flat figures, and the neighbours' head turns are small at phone size.
+
+---
+
+## v1 (earlier cut, unchanged) — `output/the_first_seat.mp4`
 
 A performer plays to an almost empty room. One person in a mustard coat comes every night and sits in the same front-row aisle seat. On the first sold-out night, the performer walks past the microphone to thank that person first. Original SVG drawings rendered frame by frame in headless Chromium, an original synthesised felt-piano cue and room sound, assembled with ffmpeg. No paid services, samples, vocals or voiceover.
 
