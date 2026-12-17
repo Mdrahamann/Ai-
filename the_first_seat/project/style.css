@@ -1,0 +1,4 @@
+@font-face { font-family: "Nunito"; src: url("fonts/Nunito.ttf"); font-weight: 200 1000; }
+html, body { margin: 0; padding: 0; background: #0A0908; }
+#stage { position: relative; width: 1080px; height: 1920px; overflow: hidden; background: #0A0908; }
+#art { position: absolute; left: 0; top: 0; }
