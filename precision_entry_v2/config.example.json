@@ -50,5 +50,8 @@
   "log_path": "logs/bot.log",
   "scan_offset_s": 8,
   "min_stop_atr15": 0.0,
-  "backtest_note": "12-month OKX backtest after costs: net negative for all models (unproven) \u2014 paper test only"
+  "backtest_note": "12-month OKX backtest after costs: net negative for all models (unproven) \u2014 paper test only",
+  "allowed_categories": [
+    "crypto"
+  ]
 }

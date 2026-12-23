@@ -76,9 +76,10 @@ class Refiner:
         return "UNKNOWN"
 
 
-def simulate(opp, method, stop_kind, ctx, refiner, funding_lookup, gate=True, min_rr=2.0):
+def simulate(opp, method, stop_kind, ctx, refiner, funding_lookup, gate=True, min_rr=2.0, delay_ms=0, fetch_1m=None, fixed=True):
+    """fixed=False reproduces the ORIGINAL (pre-audit) accounting for comparison."""
     s5, tick = ctx.s5, ctx.tick
-    sl = opp["stop_struct"] if stop_kind == "struct" else opp["stop_va"]
+    sl = opp["stop_struct"] if stop_kind == "struct" else opp["stop_va"] if fixed else opp.get("stop_va_raw", opp["stop_va"])
     tp = opp["tp1"]
     res = dict(method=method, stop_kind=stop_kind)
     if tp is None:
@@ -105,7 +106,22 @@ def simulate(opp, method, stop_kind, ctx, refiner, funding_lookup, gate=True, mi
     res["dist_r"] = (opp["close"] - plan) / (plan - sl)
 
     # ---------------- pending phase
-    if method == "A":
+    first_min = None                                               # 1m rows of candle i0 still to check after a delayed entry
+    if method == "A" and delay_ms and fetch_1m:
+        rows = fetch_1m(s5.ts[i0])                                 # (ts, o, h, l, c) long space, 5 rows
+        k = delay_ms // 60_000
+        if not rows or len(rows) < 5:
+            return dict(res, status="UNKNOWN", why="no 1m data for delayed entry")
+        raw = rows[k][1]
+        fill_i, fill_px = i0, raw + half_spread(raw, tick) + COST["slip"] * abs(raw)
+        first_min = rows[k:]
+        if fill_px <= sl:
+            return dict(res, status="INVALIDATED", why="price through stop at alert time")
+        if gate and (worst is None or raw > worst):
+            return dict(res, status="MISSED", why="price beyond worst acceptable fill at alert time (no chase)")
+        if fill_px >= tp:
+            return dict(res, status="MISSED", why="TP before entry")
+    elif method == "A":
         fill_i = i0
         fill_px = s5.o[i0] + half_spread(s5.o[i0], tick) + COST["slip"] * abs(s5.o[i0])
         if fill_px <= sl:
@@ -143,10 +159,22 @@ def simulate(opp, method, stop_kind, ctx, refiner, funding_lookup, gate=True, mi
 
     # ---------------- position phase
     end_i = min(s5.n, fill_i + COST["max_hold_h"] * 12)
-    a = s5.first_low_le(fill_i, sl, end_i)
-    b = s5.first_high_ge(fill_i, tp, end_i)
-    outcome, exit_i = None, None
-    if a is None and b is None:
+    outcome, exit_i, early = None, None, None
+    if first_min is not None:                                     # remaining minutes of the entry candle, in order
+        for ts, o_, h_, l_, c_ in first_min:
+            x, y = l_ <= sl, h_ >= tp
+            if x and y:
+                early = "UNKNOWN"; break
+            if x or y:
+                early = "SL" if x else "TP"; break
+        scan_from = fill_i + 1
+    else:
+        scan_from = fill_i
+    a = s5.first_low_le(scan_from, sl, end_i)
+    b = s5.first_high_ge(scan_from, tp, end_i)
+    if early:
+        outcome, exit_i = early, fill_i
+    elif a is None and b is None:
         outcome, exit_i = "TIME", end_i - 1
     elif b is None or (a is not None and a < b):
         outcome, exit_i = "SL", a
@@ -155,21 +183,31 @@ def simulate(opp, method, stop_kind, ctx, refiner, funding_lookup, gate=True, mi
     else:                                                          # SL and TP in the same 5m candle
         who = refiner.order(s5.ts[a], [("SL", lambda h, l: l <= sl), ("TP", lambda h, l: h >= tp)])
         outcome, exit_i = (who, a) if who != "UNKNOWN" else ("UNKNOWN", a)
-    lo = min(s5.l[fill_i:exit_i + 1]); hi = max(s5.h[fill_i:exit_i + 1])
+    if first_min is not None:
+        lo = min([r[3] for r in first_min] + list(s5.l[fill_i + 1:exit_i + 1]))
+        hi = max([r[2] for r in first_min] + list(s5.h[fill_i + 1:exit_i + 1]))
+    else:
+        lo = min(s5.l[fill_i:exit_i + 1]); hi = max(s5.h[fill_i:exit_i + 1])
     R = res["risk_px"]
     res["mae_r"] = (fill_px - lo) / R
     res["mfe_r"] = (hi - fill_px) / R
     if outcome == "UNKNOWN":
         return dict(res, status="UNKNOWN", why="SL and TP in same 1m candle", filled=True)
     exit_px = {"SL": sl, "TP": tp, "TIME": s5.c[exit_i]}[outcome]
-    if outcome == "SL" and s5.o[exit_i] < sl and exit_i != fill_i:
+    if outcome == "SL" and exit_i != fill_i and s5.o[exit_i] < sl:
         exit_px = s5.o[exit_i]                                     # gap through stop: worse fill
     costs = entry_cost(method, fill_px, tick) - (half_spread(fill_px, tick) + COST["slip"] * abs(fill_px) if method == "A" else 0)
     costs += COST["maker"] * abs(exit_px) if outcome == "TP" else stop_cost(exit_px, tick)
     t_in, t_out = s5.ts[fill_i], s5.t[exit_i]
-    costs += funding_cost(opp, ctx, fill_px, t_in, t_out, funding_lookup)
+    if first_min is not None and exit_i == fill_i:
+        t_out = s5.t[fill_i]
+    costs += funding_cost(opp, ctx, fill_px, t_in, t_out, funding_lookup, fixed)
     pnl = (exit_px - fill_px) - costs
-    risk_net = (plan - sl) + entry_cost(method, plan, tick) + stop_cost(sl, tick)
+    if fixed:   # AUDIT FIX: one R denominator everywhere = actual fill to stop + entry and stop-exit costs
+        ec = entry_cost(method, fill_px, tick) - (half_spread(fill_px, tick) + COST["slip"] * abs(fill_px) if method == "A" else 0)
+        risk_net = (fill_px - sl) + ec + stop_cost(sl, tick)
+    else:
+        risk_net = (plan - sl) + entry_cost(method, plan, tick) + stop_cost(sl, tick)
     res.update(status={"TP": "TP HIT", "SL": "SL HIT", "TIME": "TIME EXIT"}[outcome], filled=True,
                r=pnl / risk_net, hold_min=(t_out - t_in) / 60_000, exit_ts=t_out)
     return res
@@ -199,11 +237,11 @@ def cancel_time(opp, ctx, i0, exp_i):
     return None
 
 
-def funding_cost(opp, ctx, px, t_in, t_out, lookup):
+def funding_cost(opp, ctx, px, t_in, t_out, lookup, fixed=True):
     """Funding paid (positive) or received (negative) in price units for 1 unit, long space."""
     cost, t = 0.0, (t_in // FUND_MS + 1) * FUND_MS
     while t <= t_out:
-        rate = lookup(opp["inst"], t)
+        rate = lookup(opp["inst"], t, t_in if fixed else None)   # AUDIT FIX: only settlements after entry
         if rate is None:
             cost += COST["funding_assumed"] * abs(px)              # unknown history: conservative charge
         else:

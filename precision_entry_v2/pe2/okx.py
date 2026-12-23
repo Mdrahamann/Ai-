@@ -54,6 +54,33 @@ def get(path, **params):
     raise OkxError(f"gave up: {last}")
 
 
+# OKX instrument metadata `instCategory` (verified against the live instrument list, Dec 2026)
+CATEGORY = {"1": "crypto", "3": "stock-linked", "4": "commodity"}
+LEVERAGED_HINTS = ("SOXL", "SOXS", "TQQQ", "SQQQ", "KORU", "AMDL", "NVDL", "TSLL", "MSTU", "CONL")
+
+
+def trades_between(inst, a, b, max_pages=200):
+    """Public trade prints (ts, px, sz, side) with a <= ts < b, oldest first. OKX keeps ~3 months."""
+    out, after = [], b
+    for _ in range(max_pages):
+        d = get("/api/v5/market/history-trades", instId=inst, type=2, after=after, limit=100)
+        if not d:
+            break
+        rows = [(int(x["ts"]), float(x["px"]), float(x["sz"]), x["side"]) for x in d]
+        out += [t for t in rows if a <= t[0] < b]
+        oldest = min(t[0] for t in rows)
+        if oldest < a:
+            break
+        after = oldest
+    return sorted(set(out))
+
+
+def funding_between(inst, a, b):
+    """Sum of realised funding rates settled in (a, b]."""
+    rows = get("/api/v5/public/funding-rate-history", instId=inst, limit=100)
+    return sum(float(x["realizedRate"] or x["fundingRate"]) for x in rows if a < int(x["fundingTime"]) <= b)
+
+
 def server_time_ms():
     return int(get("/api/v5/public/time")[0]["ts"])
 
@@ -64,7 +91,8 @@ def instruments():
     for x in get("/api/v5/public/instruments", instType="SWAP"):
         if x.get("settleCcy") == "USDT" and x.get("ctType") == "linear" and x.get("state") == "live":
             out[x["instId"]] = dict(tick=float(x["tickSz"]), lot=float(x["lotSz"]),
-                                    ctVal=float(x["ctVal"]), listTime=int(x["listTime"] or 0))
+                                    ctVal=float(x["ctVal"]), listTime=int(x["listTime"] or 0),
+                                    category=CATEGORY.get(x.get("instCategory"), f"other:{x.get('instCategory')}"))
     return out
 
 

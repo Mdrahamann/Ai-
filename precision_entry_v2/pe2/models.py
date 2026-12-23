@@ -72,9 +72,16 @@ def _opp(ctx, model, setup_ts, i_conf, stop, shallow, deep, cancel, expiry, extr
     a15 = ctx.s15.atr[k] if k >= 0 else 0.0
     feats = features(ctx, i_conf)
     return dict(model=model, inst=ctx.inst, side=ctx.side, setup_ts=setup_ts, confirm_ts=T, i_conf=i_conf,
-                close=close, stop_struct=stop - ctx.tick, stop_va=stop - ctx.tick - CFG["stop"]["va_atr15"] * a15,
+                close=close, stop_struct=stop - ctx.tick, stop_va=_floor_tick(stop - ctx.tick - CFG["stop"]["va_atr15"] * a15, ctx.tick),
+                stop_va_raw=stop - ctx.tick - CFG["stop"]["va_atr15"] * a15,
                 shallow=shallow, deep=deep, tp1=tps[0] if tps else None, tp2=tps[1] if len(tps) > 1 else None,
                 cancel=cancel, expiry=expiry, atr15=a15, regime=ctx.regime(T), feats=feats, **extra)
+
+
+def _floor_tick(px, tick):
+    """Round a long-space stop DOWN to the tick grid (further from entry; mirrored shorts round up in real prices)."""
+    from .execution import floor_tick
+    return floor_tick(px, tick)
 
 
 def features(ctx, i):

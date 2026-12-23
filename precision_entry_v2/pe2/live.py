@@ -43,7 +43,11 @@ def open_db(path):
     CREATE TABLE IF NOT EXISTS alerts(key TEXT PRIMARY KEY, ts INTEGER);
     CREATE TABLE IF NOT EXISTS session(day TEXT PRIMARY KEY, losses INTEGER, pnl_pct REAL, halted INTEGER);
     CREATE TABLE IF NOT EXISTS flow(inst TEXT, minute INTEGER, buy REAL, sell REAL, PRIMARY KEY(inst, minute)) WITHOUT ROWID;
+    CREATE TABLE IF NOT EXISTS skips(key TEXT PRIMARY KEY, ts INTEGER, reason TEXT);
     """)
+    cols = [r[1] for r in db.execute("PRAGMA table_info(session)")]
+    if "peak" not in cols:
+        db.execute("ALTER TABLE session ADD COLUMN peak REAL DEFAULT 0")
     return db
 
 
@@ -173,7 +177,8 @@ class Bot:
         self.instr = okx.instruments()
         tk = okx.tickers()
         ex = set(self.cfg["exclude_bases"])
-        live = [i for i in self.instr if i in tk and i.split("-")[0] not in ex]
+        allowed = set(self.cfg.get("allowed_categories", ["crypto"]))       # AUDIT FIX: OKX instCategory, not a name list
+        live = [i for i in self.instr if i in tk and i.split("-")[0] not in ex and self.instr[i].get("category") in allowed]
         live.sort(key=lambda i: -tk[i]["qv24"])
         uni = live[:self.cfg["universe_top_volume"]]
         pool = live[:self.cfg["gainers_losers_min_volume_rank"]]
@@ -276,8 +281,12 @@ class Bot:
             reason = "entry method has no valid price for this setup"
         elif abs(o["close"] - sl) < cfg.get("min_stop_atr15", 0) * o["atr15"]:
             reason = f"stop inside {cfg['min_stop_atr15']} x ATR(15m) noise"
+        elif self.open_position(ctx.inst):
+            reason = "CONFLICT: a paper position or pending entry is already open on this contract"   # AUDIT FIX
         if reason:
-            log.info("skip %s: %s", key, reason); return
+            log.info("skip %s: %s", key, reason)
+            self.db.execute("INSERT OR IGNORE INTO skips VALUES(?,?,?)", (key, now, reason)); self.db.commit()
+            return
         if method != "A":
             plan = floor_tick(plan, ctx.tick)
         rr = net_rr(method, plan, sl, tp, ctx.tick)
@@ -301,14 +310,18 @@ class Bot:
             elif lpx <= sl:
                 status = "INVALIDATED"
             else:
-                status = "PAPER FILLED"
+                rr_q = net_rr("A", lpx - half_spread(px, ctx.tick), sl, tp, ctx.tick)   # AUDIT FIX: R:R at the actual quote
+                if rr_q < cfg["min_net_rr"]:
+                    status = "MISSED"
+                else:
+                    status, rr = "PAPER FILLED", rr_q
         sid = key
         row = dict(id=sid, created_ts=now, model=model, method=method, inst=ctx.inst, side=ctx.side, status=status,
                    confirm_ts=o["confirm_ts"], expiry_ts=min(o["expiry"], o["confirm_ts"] + 3_600_000) if method != "A" else o["confirm_ts"] + 300_000,
                    plan=sgn * plan, worst=sgn * worst, sl=sgn * sl, tp1=sgn * tp, tp2=sgn * o["tp2"] if o["tp2"] else None, rr=rr,
                    cancel_kind=(o.get("cancel") or (None, None))[0], cancel_level=sgn * o["cancel"][1] if o.get("cancel") else None,
                    tick=ctx.tick, fill_px=px if status == "PAPER FILLED" else None, fill_ts=now if status == "PAPER FILLED" else None,
-                   exit_px=None, exit_ts=None, r=None, checked_ts=o["confirm_ts"],
+                   exit_px=None, exit_ts=None, r=None, checked_ts=now,       # AUDIT FIX: only prices after the alert/entry count
                    data=json.dumps(dict(regime=o["regime"], feats=o["feats"], level=sgn * o.get("level", 0), trigger=sgn * o["trigger"] if o.get("trigger") else None,
                                         quote=q, cvd60=self.feed.cvd(ctx.inst), setup_ts=o["setup_ts"])))
         self.db.execute(f"INSERT OR REPLACE INTO signals({','.join(row)}) VALUES({','.join('?' * len(row))})", list(row.values()))
@@ -354,12 +367,13 @@ class Bot:
             return True, f"session halted ({r[0]} losses, {r[1]:.2f}%)"
         return False, ""
 
-    def book_result(self, r_mult, loss):
-        day = self.session_day()
-        cur = self.db.execute("SELECT losses, pnl_pct, halted FROM session WHERE day=?", (day,)).fetchone() or (0, 0.0, 0)
+    def book_result(self, r_mult, loss, t_exit=None):
+        day = uk(t_exit, "%Y-%m-%d") if t_exit else self.session_day()      # AUDIT FIX: book on the exit's UK day
+        cur = self.db.execute("SELECT losses, pnl_pct, halted, peak FROM session WHERE day=?", (day,)).fetchone() or (0, 0.0, 0, 0.0)
         losses, pnl = cur[0] + (1 if loss else 0), cur[1] + r_mult * self.cfg["risk_per_trade_pct"]
-        halted = int(losses >= self.cfg["session_max_losses"] or pnl <= -self.cfg["session_max_drawdown_pct"])
-        self.db.execute("INSERT OR REPLACE INTO session VALUES(?,?,?,?)", (day, losses, pnl, halted))
+        peak = max(cur[3] or 0.0, pnl)
+        halted = int(cur[2] or losses >= self.cfg["session_max_losses"] or peak - pnl >= self.cfg["session_max_drawdown_pct"])
+        self.db.execute("INSERT OR REPLACE INTO session VALUES(?,?,?,?,?)", (day, losses, pnl, halted, peak))
         if halted and not cur[2]:
             self.note.send(f"⛔ Paper session stopped for today ({losses} losses, {pnl:.2f}%). No new entry alerts until tomorrow (UK).")
 
@@ -370,57 +384,98 @@ class Bot:
                 return b.get("label", "blackout")
         return None
 
-    # ---- lifecycle tracking on closed 1m candles (same rules as the backtest)
-    def track(self):
-        rows = self.db.execute("SELECT id, inst, side, status, plan, sl, tp1, tick, expiry_ts, checked_ts, cancel_kind, cancel_level, fill_px, method, rr "
-                               "FROM signals WHERE status IN ('CONFIRMED','WAITING FOR ENTRY','PAPER FILLED','WATCH')").fetchall()
+    # ---- lifecycle tracking on closed 1m candles (AUDIT-corrected)
+    def open_position(self, inst):
+        return self.db.execute("SELECT 1 FROM signals WHERE inst=? AND status IN ('WAITING FOR ENTRY','PAPER FILLED')", (inst,)).fetchone() is not None
+
+    def candles_since(self, inst, start):
+        """Closed 1m candles from `start`, gap-free even after sleep/restart (AUDIT FIX: was the last 100 only)."""
         now = self.now_ms()
-        for sid, inst, side, st, plan, sl, tp, tick, exp, chk, ck, cl, fpx, method, rr in rows:
+        if now - start > 95 * 60_000:
+            rows = okx.history_candles(inst, "1m", start - start % 60_000, now)
+            return [(r[0], r[1], r[2], r[3], r[4]) for r in rows]
+        return [r[:5] for r in okx.recent_candles(inst, "1m", 100) if r[7] == 1 and r[0] + 60_000 > start]
+
+    def track(self):
+        rows = self.db.execute("SELECT id, inst, side, status, plan, sl, tp1, tick, expiry_ts, checked_ts, cancel_kind, cancel_level, "
+                               "fill_px, method, rr, fill_ts FROM signals WHERE status IN ('CONFIRMED','WAITING FOR ENTRY','PAPER FILLED','WATCH')").fetchall()
+        now = self.now_ms()
+        for sid, inst, side, st, plan, sl, tp, tick, exp, chk, ck, cl, fpx, method, rr, fts in rows:
             if st == "WATCH":
                 if exp and now > exp:
                     self.set_status(sid, "EXPIRED", "watch expired")
                 continue
             if st == "CONFIRMED":
                 self.set_status(sid, "EXPIRED", "quote unverified within entry window"); continue
+            if st == "WAITING FOR ENTRY" and self.session_halted()[0]:
+                self.set_status(sid, "EXPIRED", "pending entry cancelled: session stopped"); continue   # AUDIT FIX
             sg = -1 if side == "SHORT" else 1
+            if st == "PAPER FILLED" and fts:
+                chk = max(chk or 0, fts)                                    # rows written by the original code started at confirm_ts
             try:
-                c1 = [r for r in okx.recent_candles(inst, "1m", 100) if r[7] == 1 and r[0] >= chk]
+                c1 = self.candles_since(inst, chk)
+                st = self._replay(sid, inst, side, sg, st, plan, sl, tp, tick, exp, chk, ck, cl, fpx, method, fts, c1)
             except okx.OkxError as e:
                 log.warning("track %s: %s", sid, e); continue
-            for ts, o, h, l, c, *_ in c1:
-                H, Lw = (h, l) if sg == 1 else (-l, -h)            # long space
-                P, S, T = sg * plan, sg * sl, sg * tp
-                if st == "WAITING FOR ENTRY":
-                    fill = Lw <= P - tick
-                    hit_tp = H >= T
-                    if fill and hit_tp:
-                        self.set_status(sid, "UNKNOWN", "fill and TP in same 1m candle"); st = "UNKNOWN"; break
-                    if hit_tp:
-                        self.set_status(sid, "MISSED", "TP reached before entry"); st = "MISSED"; break
-                    if ck and ((ck.startswith("5m") and ts % 300_000 == 240_000) or (ck.startswith("15m") and ts % 900_000 == 840_000)):
-                        cc = self._close_of(inst, "5m" if ck.startswith("5m") else "15m", ts + 60_000)
-                        if cc is not None and sg * cc < sg * cl:
-                            self.set_status(sid, "INVALIDATED", f"{ck} {cl} before entry"); st = "INVALIDATED"; break
-                    if fill:
-                        self.db.execute("UPDATE signals SET status='PAPER FILLED', fill_px=?, fill_ts=? WHERE id=?", (plan, ts, sid))
-                        self.event(sid, "PAPER FILLED", f"limit {plan} traded through")
-                        self.note.send(f"✅ PAPER FILLED · {inst} {side} at {plan} (limit traded through, {uk(ts + 60_000)} UK)")
-                        st = "PAPER FILLED"
-                        if Lw <= S:
-                            self.close_trade(sid, inst, side, "SL HIT", sl, ts, plan, tick, method); st = "SL HIT"; break
-                        continue
-                    if ts + 60_000 >= exp:
-                        self.set_status(sid, "EXPIRED", "limit not filled before expiry"); st = "EXPIRED"; break
-                elif st == "PAPER FILLED":
-                    a, b = Lw <= S, H >= T
-                    if a and b:
-                        self.set_status(sid, "UNKNOWN", "SL and TP in same 1m candle"); st = "UNKNOWN"; break
-                    if a or b:
-                        self.close_trade(sid, inst, side, "SL HIT" if a else "TP HIT", sl if a else tp, ts, fpx or plan, tick, method)
-                        st = "closed"; break
             if c1 and st in ("WAITING FOR ENTRY", "PAPER FILLED"):
-                self.db.execute("UPDATE signals SET checked_ts=? WHERE id=?", (c1[-1][0] + 60_000, sid))
+                self.db.execute("UPDATE signals SET checked_ts=? WHERE id=?", (max(chk, c1[-1][0] + 60_000), sid))
         self.db.commit()
+
+    def _first_print(self, inst, a, b, sg, levels):
+        """Which long-space level is traded first in [a, b) using real trade prints; None if no print reaches any."""
+        for t in okx.trades_between(inst, a, b):
+            p = sg * t[1]
+            for name, test in levels:
+                if test(p):
+                    return name, t[0]
+        return None, None
+
+    def _replay(self, sid, inst, side, sg, st, plan, sl, tp, tick, exp, chk, ck, cl, fpx, method, fts, c1):
+        P, S, T = sg * plan, sg * sl, sg * tp
+        for ts, o, h, l, c in c1:
+            H, Lw = (h, l) if sg == 1 else (-l, -h)
+            partial = ts < chk                                              # minute began before alert/entry
+            if st == "WAITING FOR ENTRY":
+                fill, hit_tp = Lw <= P - tick, H >= T
+                if partial and (fill or hit_tp):                            # sequence inside the alert minute: use prints
+                    who, t_ = self._first_print(inst, chk, ts + 60_000, sg, [("FILL", lambda p: p <= P - tick), ("TP", lambda p: p >= T)])
+                    fill, hit_tp = who == "FILL", who == "TP"
+                if fill and hit_tp:
+                    self.set_status(sid, "UNKNOWN", "fill and TP in same 1m candle"); return "UNKNOWN"
+                if hit_tp:
+                    self.set_status(sid, "MISSED", "TP reached before entry"); return "MISSED"
+                if ck and ((ck.startswith("5m") and ts % 300_000 == 240_000) or (ck.startswith("15m") and ts % 900_000 == 840_000)):
+                    cc = self._close_of(inst, "5m" if ck.startswith("5m") else "15m", ts + 60_000)
+                    if cc is not None and sg * cc < sg * cl:
+                        self.set_status(sid, "INVALIDATED", f"{ck} {cl} before entry"); return "INVALIDATED"
+                if fill:
+                    fts = max(ts, chk)
+                    self.db.execute("UPDATE signals SET status='PAPER FILLED', fill_px=?, fill_ts=? WHERE id=?", (plan, fts, sid))
+                    self.event(sid, "PAPER FILLED", f"limit {plan} traded through")
+                    self.note.send(f"✅ PAPER FILLED · {inst} {side} at {plan} (limit traded through, {uk(ts + 60_000)} UK)")
+                    st, fpx = "PAPER FILLED", plan
+                    if Lw <= S:                                             # stop is beyond the limit: fill came first
+                        self.close_trade(sid, inst, side, "SL HIT", sl, ts + 60_000, plan, tick, method, fts); return "SL HIT"
+                    continue
+                if ts + 60_000 >= exp:
+                    self.set_status(sid, "EXPIRED", "limit not filled before expiry"); return "EXPIRED"
+            elif st == "PAPER FILLED":
+                a, b = Lw <= S, H >= T
+                if not (a or b):
+                    if fts and ts + 60_000 - fts >= COST["max_hold_h"] * 3_600_000:   # AUDIT FIX: same 24h time exit as the backtest
+                        self.close_trade(sid, inst, side, "TIME EXIT", c, ts + 60_000, fpx or plan, tick, method, fts); return "TIME EXIT"
+                    continue
+                t_exit = ts + 60_000
+                if partial or (a and b):                                    # AUDIT FIX: never use pre-entry prices / invent order
+                    who, t_ = self._first_print(inst, max(ts, chk), ts + 60_000, sg, [("SL", lambda p: p <= S), ("TP", lambda p: p >= T)])
+                    if who is None:
+                        if partial:
+                            continue                                        # the touch happened before the entry
+                        self.set_status(sid, "UNKNOWN", "SL and TP in same 1m candle, prints unavailable"); return "UNKNOWN"
+                    a, b, t_exit = who == "SL", who == "TP", t_
+                self.close_trade(sid, inst, side, "SL HIT" if a else "TP HIT", sl if a else tp, t_exit, fpx or plan, tick, method, fts)
+                return "closed"
+        return st
 
     def _close_of(self, inst, bar, close_t):
         for r in okx.recent_candles(inst, bar, 3):
@@ -428,23 +483,40 @@ class Bot:
                 return r[4]
         return None
 
-    def close_trade(self, sid, inst, side, status, px, ts, fill, tick, method):
-        sg = -1 if side == "SHORT" else 1
-        plan, sl = self.db.execute("SELECT plan, sl FROM signals WHERE id=?", (sid,)).fetchone()
-        gross = sg * (px - fill)
-        cost = (COST["taker"] if method == "A" else COST["maker"]) * fill + (COST["maker"] * px if status == "TP HIT" else
-                (COST["taker"] + COST["slip"]) * px + half_spread(px, tick))
-        risk = sg * (plan - sl) + (COST["taker"] if method == "A" else COST["maker"]) * plan + (COST["taker"] + COST["slip"]) * sl + half_spread(sl, tick)
-        r = (gross - cost) / risk
-        self.db.execute("UPDATE signals SET status=?, exit_px=?, exit_ts=?, r=? WHERE id=?", (status, px, ts + 60_000, r, sid))
-        self.event(sid, status, f"exit {px} r={r:.2f}")
-        self.book_result(r, r <= 0)
-        self.note.send(f"{'🎯' if status == 'TP HIT' else '🛑'} {status} · {inst} {side} at {px} ({uk(ts + 60_000)} UK) · {r:+.2f}R net (paper)")
+    def close_trade(self, sid, inst, side, status, px, t_exit, fill, tick, method, fill_ts=None):
+        """AUDIT FIX: R uses the ACTUAL fill (same denominator as the backtest), entry costs once, funding included."""
+        r, cost, fund = trade_r(side, method, fill, self.db.execute("SELECT sl FROM signals WHERE id=?", (sid,)).fetchone()[0],
+                                px, status, tick, funding_rate=self._funding(inst, fill_ts, t_exit))
+        self.db.execute("UPDATE signals SET status=?, exit_px=?, exit_ts=?, r=? WHERE id=?", (status, px, t_exit, r, sid))
+        self.event(sid, status, f"exit {px} r={r:.3f} costs={cost:.8g} funding={fund:.8g}")
+        self.book_result(r, r <= 0, t_exit)
+        icon = {"TP HIT": "🎯", "SL HIT": "🛑"}.get(status, "⏱")
+        self.note.send(f"{icon} {status} · {inst} {side} at {px} ({uk(t_exit)} UK) · {r:+.2f}R net (paper)")
+
+    def _funding(self, inst, a, b):
+        try:
+            return okx.funding_between(inst, a, b) if a else 0.0
+        except okx.OkxError:
+            return None
 
     def set_status(self, sid, st, note):
         self.db.execute("UPDATE signals SET status=? WHERE id=?", (st, sid))
         self.event(sid, st, note)
         log.info("%s -> %s (%s)", sid, st, note)
+
+
+def trade_r(side, method, fill, sl, exit_px, status, tick, funding_rate=None):
+    """Net R of a closed paper trade. Denominator = |actual fill - stop| + entry costs + stop-exit costs (fixed at entry).
+    Market fills are live quotes (spread already inside the price): taker fee + slippage only, never the spread again.
+    funding_rate = summed realised rate over the holding period (None = unknown -> conservative assumed 0.01%/8h)."""
+    sg = -1 if side == "SHORT" else 1
+    e, s, x = sg * fill, sg * sl, sg * exit_px
+    entry_c = (COST["taker"] + COST["slip"]) * abs(fill) if method == "A" else COST["maker"] * abs(fill)
+    stop_c = (COST["taker"] + COST["slip"]) * abs(sl) + half_spread(abs(sl), tick)
+    exit_c = COST["maker"] * abs(exit_px) if status == "TP HIT" else (COST["taker"] + COST["slip"]) * abs(exit_px) + half_spread(abs(exit_px), tick)
+    fund = (COST["funding_assumed"] * abs(fill)) if funding_rate is None else funding_rate * abs(fill) * sg
+    risk = (e - s) + entry_c + stop_c
+    return ((x - e) - entry_c - exit_c - fund) / risk, entry_c + exit_c, fund
 
 
 # ------------------------------------------------------------------ model A watch state (breakout + retest, trigger known, not yet closed through)

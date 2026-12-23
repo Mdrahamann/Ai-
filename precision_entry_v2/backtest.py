@@ -34,14 +34,15 @@ def fetch_1m_factory(db, inst, mirror):
 def funding_factory(db):
     cache = {}
 
-    def lookup(inst, t):
+    def lookup(inst, t, t_in=None):
         if inst not in cache:
             rows = db.execute("SELECT ts, rate FROM funding WHERE inst=? ORDER BY ts", (inst,)).fetchall()
             cache[inst] = (rows[0][0] if rows else None, rows)
         first, rows = cache[inst]
         if first is None or t < first:
             return None
-        return sum(r for ts, r in rows if t - 8 * 3_600_000 < ts <= t)
+        lo = t - 8 * 3_600_000 if t_in is None else max(t - 8 * 3_600_000, t_in)
+        return sum(r for ts, r in rows if lo < ts <= t)
     return lookup
 
 

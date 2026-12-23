@@ -3,3 +3,4 @@ logs/
 .venv/
 config.json
 __pycache__/
+audit_out/
