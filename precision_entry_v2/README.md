@@ -1,5 +1,9 @@
 # Precision Entry V2 — alerts-only paper-trading signal bot (OKX USDT perpetuals)
 
+> **Audit (23 Dec 2026, branch `claude/pe2-audit`):** no strategy showed positive expectancy, including on untouched forward data.
+> Read `reports/AUDIT.md` before relying on any alert. The original version is preserved at tag `pe2-v2-original`.
+
+
 **Paper trading only.** This bot never places, modifies or cancels orders, needs no exchange keys, makes no AI or API calls, and uses no paid services.
 It is fully independent of any other bot: its own folder, config (`config.json`), databases (`data/*.sqlite`), logs (`logs/`) and Telegram variables (`PE2_TELEGRAM_*`).
 

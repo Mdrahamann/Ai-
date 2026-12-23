@@ -1,0 +1,1 @@
+- 2026-12-23 19:43 UTC report_v2 run: versions v1, v2, v2d60, v2d120; methods A/B/C × struct/va; pre-registered alternative BTC 1H filter (only alternative evaluated).

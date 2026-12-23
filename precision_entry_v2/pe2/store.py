@@ -7,7 +7,7 @@ DATA = os.path.join(ROOT, "data")
 
 def market_db(path=None):
     os.makedirs(DATA, exist_ok=True)
-    db = sqlite3.connect(path or os.path.join(DATA, "market.sqlite"))
+    db = sqlite3.connect(path or os.path.join(DATA, "market.sqlite"), timeout=120)
     db.executescript("""
     PRAGMA journal_mode=WAL;
     CREATE TABLE IF NOT EXISTS candles(inst TEXT, bar TEXT, ts INTEGER, o REAL, h REAL, l REAL, c REAL,
