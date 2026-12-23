@@ -64,6 +64,25 @@ and all 7 hit the stop.**
 - **Matching your alerts.** The replay shows what the original code would have done on this universe. Your live alerts may differ if the session stop, another open position or universe membership intervened. The export settles that.
 - **Unverifiable from public data:** the live bid/ask at alert time, the exact second each alert left your Mac, and any manual entries you made yourself.
 
+### 2b. Reconciliation with your Telegram screenshots (23 Dec 2026)
+
+Each Telegram result was matched to the replayed trade by contract, side, exit time and exit price.
+
+| Telegram message | Replay (original logic) | Match | Corrected R |
+|---|---|---|---|
+| SL HIT ARB LONG 0.10455284985679028, 13:21 UK, −0.92R | confirmed 23 Dec 09:15, stop 0.104553, SL 13:21, −0.87R | exit time and stop exact | −1.00 |
+| SL HIT XRP LONG 0.7656718246189292, 11:27, −1.04R | confirmed 23 Dec 07:30, SL 11:27, −1.02R | exact | −1.01 |
+| SL HIT RESOLV LONG 0.008039561425010349, 09:40, −1.02R | confirmed 23 Dec 08:30, SL 09:40, −1.02R | exact | −1.00 |
+| SL HIT FLOKI LONG 1.600029039201869e-05, 20:16, −1.00R | confirmed 19 Dec 07:30, SL 20:16, −1.00R | exact | −0.91 (funding received) |
+| TP HIT **CL**-USDT-SWAP SHORT 82.52, 08:56, +2.87R | Model B, confirmed 23 Dec 06:45, entry ≈83.63, stop 83.88, TP 82.52, +2.80R | exact | +2.78 |
+| TP HIT NEAR SHORT 2.335, 17:27, +2.87R | Model B, confirmed 19 Dec 10:30, entry ≈2.413, stop 2.437, TP 2.335, +2.78R | exact | +2.72 |
+
+- **Why the R values differ slightly.** The journal used the live quote at the alert; the replay uses real trade prints from the alert window. The original R used the planned price as its denominator (defect), which is why a full stop-out reads −0.92 or −1.04 instead of −1.00.
+- **CL is crude oil** (OKX instCategory 4, commodity). This confirms the live bot traded non-crypto contracts that the backtest never tested.
+- **The 23 Dec session stop (09:40, "3 losses, −0.10%") was not followed by any new entry.** XRP (entered 07:30) and ARB (entered 09:15) closed after the stop but had opened before it. The replay's next signal, NEAR LONG at 10:15, would have been suppressed by the halt, as intended.
+- **Correlated cluster on 23 Dec.** Three Model B longs (XRP 07:30, RESOLV 08:30, ARB 09:15) were open together in a falling market, and all three hit the stop. Statistics that treat them as independent overstate the evidence, which is why the audit uses day-cluster confidence intervals and one position per contract.
+- **Telegram search counts are not results.** The "sl" search (33 hits) also matches the "Stop loss" line of every WATCH and entry message.
+
 ## 3. Bug checklist
 
 | Check | Result | Evidence / fix | Test |
