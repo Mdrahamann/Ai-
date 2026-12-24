@@ -53,12 +53,16 @@ class Candidate:
         if not self.instr:
             self.instr = okx.instruments()
         now = self.now()
+        ok = []
         for inst in self.cfg["insts"]:
             try:
                 self.scan_inst(inst, now)
+                ok.append(base(inst))
             except okx.OkxError as e:
                 log.error("DATA UNAVAILABLE %s: %s", inst, e)
         self.db.commit()
+        n_open = self.db.execute("SELECT count(*) FROM positions WHERE status='OPEN'").fetchone()[0]
+        log.info("scan ok %d/%d (%s) · open paper positions %d", len(ok), len(self.cfg["insts"]), ",".join(ok), n_open)
 
     def scan_inst(self, inst, now):
         tick = self.instr[inst]["tick"]
