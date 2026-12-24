@@ -1,0 +1,9 @@
+{
+  "insts": ["BTC-USDT-SWAP", "ETH-USDT-SWAP"],
+  "alert_method": "M",
+  "wait_alerts": true,
+  "paper_risk_usdt": 25,
+  "scan_offset_s": 10,
+  "db_path": "data/candidate.sqlite",
+  "log_path": "logs/candidate.log"
+}
