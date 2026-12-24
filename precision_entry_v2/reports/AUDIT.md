@@ -83,6 +83,31 @@ Each Telegram result was matched to the replayed trade by contract, side, exit t
 - **Correlated cluster on 23 Dec.** Three Model B longs (XRP 07:30, RESOLV 08:30, ARB 09:15) were open together in a falling market, and all three hit the stop. Statistics that treat them as independent overstate the evidence, which is why the audit uses day-cluster confidence intervals and one position per contract.
 - **Telegram search counts are not results.** The "sl" search (33 hits) also matches the "Stop loss" line of every WATCH and entry message.
 
+### 2c. Live journal export (15–24 Dec 2026, run on the user's Mac with `audit/export_journal.py`)
+
+There were 481 signals: 434 expired, 6 watches, 2 missed and 39 fills (36 closed in the journal, 3 still open). Each fill was reconciled to its entry
+alert by its unique ID and re-checked from the fill time with OKX 1m candles and trade prints.
+
+| Group | Trades | Win % | Net exp R/trade | Total R | PF | 95% CI (UK-day clusters) |
+|---|---|---|---|---|---|---|
+| Journal, original accounting | 36 | 8.3% | −0.692 | — | 0.25 | [−0.90, −0.51] |
+| **Corrected (38 closed incl. 24 h time exits)** | 38 | 10.5% | **−0.631** | −24.0 | 0.28 | [−1.02, −0.40] |
+| Model A / B / C | 7 / 27 / 4 | 0 / 15 / 0% | −0.95 / −0.49 / −1.00 | | | |
+| Long / short | 19 / 19 | **0%** / 21% | −0.97 / −0.30 | | | |
+| Crypto / non-crypto | 26 / 12 | 8 / 17% | −0.77 / −0.34 | | | |
+
+Flags and what they show:
+- **Never occurred:** WATCH_BECAME_TRADE, EXIT_IN_ENTRY_MINUTE, ENTRY_AFTER_SESSION_STOP and STALE_ALERT.
+  - The pre-entry-candle and session-stop defects existed in the code but did not change any live result.
+- **NON_CRYPTO, 119 signals.** 12 of the 38 closed trades were stock-linked (MU, SOXS, KORU, UVXY, SNDK, SNXX, MINIMAX) or commodity (CL).
+- **R_DENOMINATOR, 28 trades.** Stop-outs were printed between −0.81 R and −1.36 R instead of −1.00 R.
+- **Funding was missing.** Corrected losses beyond −1 R (BTW −1.27, NOT −1.18, BTW −1.18, MEME −1.10) are real funding the journal omitted.
+- **No time exit.** KAT and NEAR stayed open for more than 24 h. UVXY's later stop becomes a −0.44 R time exit under the backtest's 24 h rule.
+- **OVERLAP_SAME_SIDE, 3.** Repeat positions were opened on the same contract.
+
+**Conclusion.** Corrected, the live result is about −0.63 R per trade with a CI entirely below zero, consistent with the backtest and the untouched forward test.
+All 19 longs lost. 12 trading days is too short to call the long/short or crypto/non-crypto splits real.
+
 ## 3. Bug checklist
 
 | Check | Result | Evidence / fix | Test |
