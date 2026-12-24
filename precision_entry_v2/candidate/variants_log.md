@@ -1,0 +1,1 @@
+- 2026-12-24 03:11 UTC backtest period=dev: methods M,P × delays (0, 60, 120, 300) s × costs (1.0, 2.0); settings {"channel": 20, "atr_n": 14, "stop_atr": 2.0, "tp1_r": 2.0, "tp2_r": 3.0, "split": 0.5, "time_exit_h": 24, "pullback_expiry_h": 4, "quote_max_age_s": 15, "max_chase_atr": 0.1, "entry_window_s": 300}
